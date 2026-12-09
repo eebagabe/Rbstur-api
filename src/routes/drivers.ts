@@ -5,7 +5,9 @@ import { createDriverSchema, updateDriverStatusSchema } from '../schemas.js'
 
 export async function driverRoutes(app: FastifyInstance) {
   app.get('/api/drivers', { preHandler: [app.authenticate] }, async () => {
-    const res = await pool.query('SELECT * FROM drivers ORDER BY created_at DESC')
+    const res = await pool.query(
+      'SELECT * FROM drivers WHERE show_in_list = TRUE ORDER BY created_at DESC',
+    )
     return { items: (res.rows as Record<string, unknown>[]).map(mapDriverRow) }
   })
 

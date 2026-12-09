@@ -74,6 +74,7 @@ export async function initDatabase(): Promise<void> {
       cnh TEXT NOT NULL,
       vehicle_label TEXT NOT NULL DEFAULT 'Sem veículo vinculado',
       status TEXT NOT NULL DEFAULT 'Ativo',
+      show_in_list BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
@@ -117,21 +118,24 @@ export async function initDatabase(): Promise<void> {
   `)
 
   await pool.query(
-    `INSERT INTO counters (key, value) VALUES ('order_seq', 419) ON CONFLICT (key) DO NOTHING`,
+    `ALTER TABLE drivers ADD COLUMN IF NOT EXISTS show_in_list BOOLEAN NOT NULL DEFAULT TRUE`,
+  )
+
+  await pool.query(
+    `INSERT INTO counters (key, value) VALUES ('order_seq', 1) ON CONFLICT (key) DO NOTHING`,
   )
 
   if (config.initialDriverCpf.length === 11) {
     await pool.query(
-      `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'Ativo')
-       ON CONFLICT (cpf) DO NOTHING`,
+      `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status, show_in_list)
+       VALUES ($1, $2, $3, $4, $5, 'Sem veículo vinculado', 'Ativo', FALSE)
+       ON CONFLICT (cpf) DO UPDATE SET show_in_list = FALSE WHERE drivers.id = 'driver-primary-cpf'`,
       [
         'driver-primary-cpf',
         config.initialDriverName,
         config.initialDriverCpf,
         config.initialDriverWhatsapp,
         config.initialDriverCnh,
-        'Chevrolet Spin 7L (QWE-4B21)',
       ],
     )
   }
@@ -271,14 +275,14 @@ export async function initDatabase(): Promise<void> {
 
 export async function getNextOrderSequence(): Promise<number> {
   const res = await pool.query(`SELECT value FROM counters WHERE key = 'order_seq'`)
-  return Number(res.rows[0]?.value ?? 419)
+  return Number(res.rows[0]?.value ?? 1)
 }
 
 export async function consumeOrderSequence(): Promise<{ assigned: number; next: number }> {
   const res = await pool.query(
     `UPDATE counters SET value = value + 1 WHERE key = 'order_seq' RETURNING value`,
   )
-  const next = Number(res.rows[0]?.value ?? 420)
+  const next = Number(res.rows[0]?.value ?? 2)
   return { assigned: next - 1, next }
 }
 

@@ -17,5 +17,5 @@ export const config = {
   initialDriverName: process.env.INITIAL_DRIVER_NAME || 'Condutor Rbstur',
   initialDriverWhatsapp: process.env.INITIAL_DRIVER_WHATSAPP || '(82) 99999-0000',
   initialDriverCnh: process.env.INITIAL_DRIVER_CNH || '000000000',
-  seedDemoData: process.env.SEED_DEMO_DATA !== 'false',
+  seedDemoData: process.env.SEED_DEMO_DATA === 'true',
 }
