@@ -1,6 +1,4 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { Pool } from 'pg'
 import { config } from './config.js'
 
 export interface DriverRow {
@@ -47,63 +45,9 @@ export interface OrderRow {
   createdAt: string
 }
 
-fs.mkdirSync(path.dirname(config.dbPath), { recursive: true })
-
-export const db = new DatabaseSync(config.dbPath)
-
-db.exec('PRAGMA journal_mode = WAL;')
-db.exec('PRAGMA foreign_keys = ON;')
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS drivers (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    cpf TEXT UNIQUE,
-    whatsapp TEXT NOT NULL,
-    cnh TEXT NOT NULL,
-    vehicle_label TEXT NOT NULL DEFAULT 'Sem veículo vinculado',
-    status TEXT NOT NULL DEFAULT 'Ativo',
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS vehicles (
-    id TEXT PRIMARY KEY,
-    short_name TEXT NOT NULL,
-    name TEXT NOT NULL,
-    plate TEXT NOT NULL UNIQUE,
-    max_passengers INTEGER NOT NULL,
-    color_year TEXT NOT NULL DEFAULT 'Padrão',
-    status TEXT NOT NULL DEFAULT 'Disponível',
-    icon_type TEXT NOT NULL DEFAULT 'car',
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS orders (
-    id TEXT PRIMARY KEY,
-    code TEXT NOT NULL UNIQUE,
-    service_type TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'Confirmada',
-    client_name TEXT NOT NULL,
-    date TEXT NOT NULL,
-    time TEXT NOT NULL,
-    origin TEXT NOT NULL,
-    destination TEXT NOT NULL,
-    flight_code TEXT NOT NULL DEFAULT '',
-    passengers INTEGER NOT NULL,
-    vehicle_name TEXT NOT NULL,
-    vehicle_short_name TEXT NOT NULL,
-    driver_name TEXT NOT NULL,
-    amount REAL NOT NULL,
-    amount_formatted TEXT NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS counters (
-    key TEXT PRIMARY KEY,
-    value INTEGER NOT NULL
-  );
-`)
+export const pool = new Pool({
+  connectionString: config.databaseUrl,
+})
 
 function formatIsoDateOffset(daysOffset = 0): string {
   const date = new Date()
@@ -120,43 +64,82 @@ export function deriveShortVehicleName(modelName: string): string {
   return words.slice(1).join(' ')
 }
 
-export function seedDatabase(): void {
-  const now = new Date().toISOString()
+export async function initDatabase(): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS drivers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      cpf TEXT UNIQUE,
+      whatsapp TEXT NOT NULL,
+      cnh TEXT NOT NULL,
+      vehicle_label TEXT NOT NULL DEFAULT 'Sem veículo vinculado',
+      status TEXT NOT NULL DEFAULT 'Ativo',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
 
-  // Ensure counter exists
-  db.prepare(`INSERT OR IGNORE INTO counters (key, value) VALUES ('order_seq', 419)`).run()
+    CREATE TABLE IF NOT EXISTS vehicles (
+      id TEXT PRIMARY KEY,
+      short_name TEXT NOT NULL,
+      name TEXT NOT NULL,
+      plate TEXT NOT NULL UNIQUE,
+      max_passengers INTEGER NOT NULL,
+      color_year TEXT NOT NULL DEFAULT 'Padrão',
+      status TEXT NOT NULL DEFAULT 'Disponível',
+      icon_type TEXT NOT NULL DEFAULT 'car',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
 
-  // Always guarantee the authorized primary driver CPF exists
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      service_type TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Confirmada',
+      client_name TEXT NOT NULL,
+      date TEXT NOT NULL,
+      time TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      flight_code TEXT NOT NULL DEFAULT '',
+      passengers INTEGER NOT NULL,
+      vehicle_name TEXT NOT NULL,
+      vehicle_short_name TEXT NOT NULL,
+      driver_name TEXT NOT NULL,
+      amount NUMERIC(12, 2) NOT NULL,
+      amount_formatted TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS counters (
+      key TEXT PRIMARY KEY,
+      value INTEGER NOT NULL
+    );
+  `)
+
+  await pool.query(
+    `INSERT INTO counters (key, value) VALUES ('order_seq', 419) ON CONFLICT (key) DO NOTHING`,
+  )
+
   if (config.initialDriverCpf.length === 11) {
-    const existingPrimary = db
-      .prepare('SELECT id FROM drivers WHERE cpf = ?')
-      .get(config.initialDriverCpf) as { id: string } | undefined
-
-    if (!existingPrimary) {
-      db.prepare(
-        `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
+    await pool.query(
+      `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Ativo')
+       ON CONFLICT (cpf) DO NOTHING`,
+      [
         'driver-primary-cpf',
         config.initialDriverName,
         config.initialDriverCpf,
         config.initialDriverWhatsapp,
         config.initialDriverCnh,
         'Chevrolet Spin 7L (QWE-4B21)',
-        'Ativo',
-        now,
-      )
-    }
+      ],
+    )
   }
 
   if (!config.seedDemoData) return
 
-  const vehicleCount = (db.prepare('SELECT COUNT(*) as total FROM vehicles').get() as { total: number }).total
+  const vehicleCount = Number((await pool.query('SELECT COUNT(*)::int AS total FROM vehicles')).rows[0]?.total || 0)
   if (vehicleCount === 0) {
-    const insertVehicle = db.prepare(
-      `INSERT OR IGNORE INTO vehicles (id, short_name, name, plate, max_passengers, color_year, status, icon_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
     const initialVehicles = [
       ['spin-7l', 'Spin 7L', 'Chevrolet Spin 7L', 'QWE-4B21', 7, 'Prata · 2024', 'Disponível', 'car'],
       ['cronos-sedan', 'Cronos Sedan', 'Fiat Cronos Sedan', 'RBS-9F12', 4, 'Branco · 2023', 'Em rota', 'car'],
@@ -164,37 +147,36 @@ export function seedDatabase(): void {
       ['van-15l', 'Van 15L', 'Mercedes Sprinter 15L', 'TUR-7C40', 15, 'Branca · 2024', 'Disponível', 'van'],
     ]
     for (const v of initialVehicles) {
-      insertVehicle.run(...v, now)
+      await pool.query(
+        `INSERT INTO vehicles (id, short_name, name, plate, max_passengers, color_year, status, icon_type)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO NOTHING`,
+        v,
+      )
     }
   }
 
-  const driverCount = (db.prepare('SELECT COUNT(*) as total FROM drivers').get() as { total: number }).total
+  const driverCount = Number((await pool.query('SELECT COUNT(*)::int AS total FROM drivers')).rows[0]?.total || 0)
   if (driverCount <= 1) {
-    const insertDriver = db.prepare(
-      `INSERT OR IGNORE INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
     const initialDrivers = [
       ['rafael-silva', 'Rafael Silva', null, '(82) 99812-4410', '049281736', 'Chevrolet Spin 7L (QWE-4B21)', 'Ativo'],
       ['bruno-costa', 'Bruno Costa', null, '(82) 99645-1902', '071829340', 'Fiat Cronos Sedan (RBS-9F12)', 'Em viagem'],
       ['carlos-eduardo', 'Carlos Eduardo', null, '(82) 99103-7785', '038471925', 'Mercedes Sprinter 15L (TUR-7C40)', 'Ativo'],
     ]
     for (const d of initialDrivers) {
-      insertDriver.run(...d, now)
+      await pool.query(
+        `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING`,
+        d,
+      )
     }
   }
 
-  const orderCount = (db.prepare('SELECT COUNT(*) as total FROM orders').get() as { total: number }).total
+  const orderCount = Number((await pool.query('SELECT COUNT(*)::int AS total FROM orders')).rows[0]?.total || 0)
   if (orderCount === 0) {
     const today = formatIsoDateOffset(0)
     const yesterday = formatIsoDateOffset(-1)
-    const insertOrder = db.prepare(
-      `INSERT OR IGNORE INTO orders (
-        id, code, service_type, status, client_name, date, time, origin, destination,
-        flight_code, passengers, vehicle_name, vehicle_short_name, driver_name,
-        amount, amount_formatted, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
     const initialOrders = [
       [
         'seed-2026-0418',
@@ -214,7 +196,6 @@ export function seedDatabase(): void {
         180,
         'R$ 180,00',
         '2 malas grandes, cadeirinha',
-        now,
       ],
       [
         'seed-2026-0417',
@@ -234,7 +215,6 @@ export function seedDatabase(): void {
         450,
         'R$ 450,00',
         'Retorno previsto às 16:30',
-        now,
       ],
       [
         'seed-2026-0416',
@@ -254,7 +234,6 @@ export function seedDatabase(): void {
         180,
         'R$ 180,00',
         'Pagamento via Pix confirmado',
-        now,
       ],
       [
         'seed-2026-0415',
@@ -274,24 +253,33 @@ export function seedDatabase(): void {
         620,
         'R$ 620,00',
         'Parada para almoço na Barra',
-        now,
       ],
     ]
     for (const o of initialOrders) {
-      insertOrder.run(...o)
+      await pool.query(
+        `INSERT INTO orders (
+          id, code, service_type, status, client_name, date, time, origin, destination,
+          flight_code, passengers, vehicle_name, vehicle_short_name, driver_name,
+          amount, amount_formatted, notes
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        ON CONFLICT (id) DO NOTHING`,
+        o,
+      )
     }
   }
 }
 
-export function getNextOrderSequence(): number {
-  const row = db.prepare(`SELECT value FROM counters WHERE key = 'order_seq'`).get() as { value: number } | undefined
-  return row ? row.value : 419
+export async function getNextOrderSequence(): Promise<number> {
+  const res = await pool.query(`SELECT value FROM counters WHERE key = 'order_seq'`)
+  return Number(res.rows[0]?.value ?? 419)
 }
 
-export function incrementOrderSequence(): number {
-  const current = getNextOrderSequence()
-  db.prepare(`UPDATE counters SET value = ? WHERE key = 'order_seq'`).run(current + 1)
-  return current
+export async function consumeOrderSequence(): Promise<{ assigned: number; next: number }> {
+  const res = await pool.query(
+    `UPDATE counters SET value = value + 1 WHERE key = 'order_seq' RETURNING value`,
+  )
+  const next = Number(res.rows[0]?.value ?? 420)
+  return { assigned: next - 1, next }
 }
 
 export function mapDriverRow(row: Record<string, unknown>): DriverRow {
@@ -303,7 +291,8 @@ export function mapDriverRow(row: Record<string, unknown>): DriverRow {
     cnh: String(row.cnh),
     vehicleLabel: String(row.vehicle_label),
     status: row.status as DriverRow['status'],
-    createdAt: String(row.created_at),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   }
 }
 
@@ -317,7 +306,8 @@ export function mapVehicleRow(row: Record<string, unknown>): VehicleRow {
     colorYear: String(row.color_year),
     status: row.status as VehicleRow['status'],
     iconType: row.icon_type as VehicleRow['iconType'],
-    createdAt: String(row.created_at),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   }
 }
 
@@ -340,6 +330,7 @@ export function mapOrderRow(row: Record<string, unknown>): OrderRow {
     amount: Number(row.amount),
     amountFormatted: String(row.amount_formatted),
     notes: String(row.notes),
-    createdAt: String(row.created_at),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   }
 }

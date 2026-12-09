@@ -1,15 +1,15 @@
 # rbstur_api
 
-API REST em Node.js 24, Fastify, TypeScript, Zod e SQLite nativo (`node:sqlite`) para o sistema Rbstur Mcz.
+API REST em Node.js 24, Fastify, TypeScript, Zod e PostgreSQL (`pg`) para o sistema Rbstur Mcz.
 
-## Desenvolvimento local
+## Docker (Postgres + API)
 
 ```bash
-npm install
-npm run dev
+cp .env.example .env
+docker compose up -d --build
 ```
 
-Servidor disponivel em `http://localhost:3333`.
+Servidor disponivel em `http://127.0.0.1:3333`.
 
 ## Endpoints principais
 

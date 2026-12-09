@@ -1,14 +1,12 @@
 import crypto from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import { db, mapDriverRow } from '../db.js'
+import { mapDriverRow, pool } from '../db.js'
 import { createDriverSchema, updateDriverStatusSchema } from '../schemas.js'
 
 export async function driverRoutes(app: FastifyInstance) {
   app.get('/api/drivers', { preHandler: [app.authenticate] }, async () => {
-    const rows = db
-      .prepare('SELECT * FROM drivers ORDER BY created_at DESC')
-      .all() as Record<string, unknown>[]
-    return { items: rows.map(mapDriverRow) }
+    const res = await pool.query('SELECT * FROM drivers ORDER BY created_at DESC')
+    return { items: (res.rows as Record<string, unknown>[]).map(mapDriverRow) }
   })
 
   app.post('/api/drivers', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -23,35 +21,24 @@ export async function driverRoutes(app: FastifyInstance) {
     const cpfValue = data.cpf.length === 11 ? data.cpf : null
 
     if (cpfValue) {
-      const existing = db.prepare('SELECT id FROM drivers WHERE cpf = ?').get(cpfValue)
-      if (existing) {
+      const existing = await pool.query('SELECT id FROM drivers WHERE cpf = $1 LIMIT 1', [cpfValue])
+      if (existing.rowCount && existing.rowCount > 0) {
         return reply.code(409).send({ error: 'Já existe um motorista cadastrado com este CPF.' })
       }
     }
 
     const id = crypto.randomUUID()
-    const now = new Date().toISOString()
-
-    db.prepare(
+    const inserted = await pool.query(
       `INSERT INTO drivers (
-        id, name, cpf, whatsapp, cnh, vehicle_label, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      data.name,
-      cpfValue,
-      data.whatsapp,
-      data.cnh,
-      data.vehicleLabel || 'Sem veículo vinculado',
-      'Ativo',
-      now,
+        id, name, cpf, whatsapp, cnh, vehicle_label, status
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'Ativo')
+      RETURNING *`,
+      [id, data.name, cpfValue, data.whatsapp, data.cnh, data.vehicleLabel || 'Sem veículo vinculado'],
     )
 
-    const created = db
-      .prepare('SELECT * FROM drivers WHERE id = ?')
-      .get(id) as Record<string, unknown>
-
-    return reply.code(201).send({ item: mapDriverRow(created) })
+    return reply.code(201).send({
+      item: mapDriverRow(inserted.rows[0] as Record<string, unknown>),
+    })
   })
 
   app.patch('/api/drivers/:id/status', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -61,25 +48,22 @@ export async function driverRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Status do motorista inválido.' })
     }
 
-    const result = db
-      .prepare('UPDATE drivers SET status = ? WHERE id = ?')
-      .run(parsed.data.status, id)
+    const updated = await pool.query(
+      'UPDATE drivers SET status = $1 WHERE id = $2 RETURNING *',
+      [parsed.data.status, id],
+    )
 
-    if (result.changes === 0) {
+    if (updated.rowCount === 0) {
       return reply.code(404).send({ error: 'Motorista não encontrado.' })
     }
 
-    const updated = db
-      .prepare('SELECT * FROM drivers WHERE id = ?')
-      .get(id) as Record<string, unknown>
-
-    return reply.send({ item: mapDriverRow(updated) })
+    return reply.send({ item: mapDriverRow(updated.rows[0] as Record<string, unknown>) })
   })
 
   app.delete('/api/drivers/:id', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string }
-    const result = db.prepare('DELETE FROM drivers WHERE id = ?').run(id)
-    if (result.changes === 0) {
+    const deleted = await pool.query('DELETE FROM drivers WHERE id = $1', [id])
+    if (deleted.rowCount === 0) {
       return reply.code(404).send({ error: 'Motorista não encontrado.' })
     }
     return reply.code(204).send()

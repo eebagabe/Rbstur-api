@@ -2,13 +2,13 @@ import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
 import Fastify from 'fastify'
 import { config } from './config.js'
-import { seedDatabase } from './db.js'
+import { initDatabase, pool } from './db.js'
 import { authRoutes } from './routes/auth.js'
 import { driverRoutes } from './routes/drivers.js'
 import { orderRoutes } from './routes/orders.js'
 import { vehicleRoutes } from './routes/vehicles.js'
 
-seedDatabase()
+await initDatabase()
 
 const app = Fastify({
   logger: true,
@@ -41,9 +41,11 @@ app.decorate('authenticate', async (request, reply) => {
 })
 
 app.get('/api/health', async () => {
+  await pool.query('SELECT 1')
   return {
     status: 'ok',
     service: 'rbstur-api',
+    database: 'postgresql',
     timestamp: new Date().toISOString(),
   }
 })
@@ -55,6 +57,7 @@ await app.register(driverRoutes)
 
 const shutdown = async () => {
   await app.close()
+  await pool.end()
   process.exit(0)
 }
 

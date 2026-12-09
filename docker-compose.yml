@@ -1,14 +1,33 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rbstur-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rbstur}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rbstur_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-rbstur}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - rbstur_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rbstur} -d ${POSTGRES_DB:-rbstur}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   rbstur-api:
     build: .
     container_name: rbstur-api
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3333:3333"
     env_file:
       - .env
-    volumes:
-      - rbstur_data:/app/data
 
 volumes:
-  rbstur_data:
+  rbstur_pg_data:

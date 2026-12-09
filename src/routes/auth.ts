@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { db, mapDriverRow } from '../db.js'
+import { mapDriverRow, pool } from '../db.js'
 import { loginSchema } from '../schemas.js'
 
 export async function authRoutes(app: FastifyInstance) {
@@ -12,9 +12,8 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const { cpf } = parsed.data
-    const row = db
-      .prepare('SELECT * FROM drivers WHERE cpf = ?')
-      .get(cpf) as Record<string, unknown> | undefined
+    const res = await pool.query('SELECT * FROM drivers WHERE cpf = $1 LIMIT 1', [cpf])
+    const row = res.rows[0] as Record<string, unknown> | undefined
 
     if (!row) {
       return reply.code(401).send({
@@ -39,9 +38,8 @@ export async function authRoutes(app: FastifyInstance) {
   })
 
   app.get('/api/auth/me', { preHandler: [app.authenticate] }, async (request, reply) => {
-    const row = db
-      .prepare('SELECT * FROM drivers WHERE id = ?')
-      .get(request.user.sub) as Record<string, unknown> | undefined
+    const res = await pool.query('SELECT * FROM drivers WHERE id = $1 LIMIT 1', [request.user.sub])
+    const row = res.rows[0] as Record<string, unknown> | undefined
 
     if (!row) {
       return reply.code(401).send({ error: 'Sessão inválida.' })

@@ -1,14 +1,12 @@
 import crypto from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import { db, deriveShortVehicleName, mapVehicleRow } from '../db.js'
+import { deriveShortVehicleName, mapVehicleRow, pool } from '../db.js'
 import { createVehicleSchema, updateVehicleStatusSchema } from '../schemas.js'
 
 export async function vehicleRoutes(app: FastifyInstance) {
   app.get('/api/vehicles', { preHandler: [app.authenticate] }, async () => {
-    const rows = db
-      .prepare('SELECT * FROM vehicles ORDER BY created_at DESC')
-      .all() as Record<string, unknown>[]
-    return { items: rows.map(mapVehicleRow) }
+    const res = await pool.query('SELECT * FROM vehicles ORDER BY created_at DESC')
+    return { items: (res.rows as Record<string, unknown>[]).map(mapVehicleRow) }
   })
 
   app.post('/api/vehicles', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -20,41 +18,31 @@ export async function vehicleRoutes(app: FastifyInstance) {
     }
 
     const data = parsed.data
-    const existing = db
-      .prepare('SELECT id FROM vehicles WHERE UPPER(plate) = UPPER(?)')
-      .get(data.plate)
+    const existing = await pool.query(
+      'SELECT id FROM vehicles WHERE UPPER(plate) = UPPER($1) LIMIT 1',
+      [data.plate],
+    )
 
-    if (existing) {
+    if (existing.rowCount && existing.rowCount > 0) {
       return reply.code(409).send({ error: 'Já existe um veículo cadastrado com esta placa.' })
     }
 
     const id = crypto.randomUUID()
-    const now = new Date().toISOString()
     const shortName = deriveShortVehicleName(data.name)
     const iconType =
       data.maxPassengers >= 10 || /van|sprinter|master|ducato/i.test(data.name) ? 'van' : 'car'
 
-    db.prepare(
+    const inserted = await pool.query(
       `INSERT INTO vehicles (
-        id, short_name, name, plate, max_passengers, color_year, status, icon_type, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      shortName,
-      data.name,
-      data.plate,
-      data.maxPassengers,
-      data.colorYear || 'Padrão',
-      'Disponível',
-      iconType,
-      now,
+        id, short_name, name, plate, max_passengers, color_year, status, icon_type
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'Disponível', $7)
+      RETURNING *`,
+      [id, shortName, data.name, data.plate, data.maxPassengers, data.colorYear || 'Padrão', iconType],
     )
 
-    const created = db
-      .prepare('SELECT * FROM vehicles WHERE id = ?')
-      .get(id) as Record<string, unknown>
-
-    return reply.code(201).send({ item: mapVehicleRow(created) })
+    return reply.code(201).send({
+      item: mapVehicleRow(inserted.rows[0] as Record<string, unknown>),
+    })
   })
 
   app.patch('/api/vehicles/:id/status', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -64,25 +52,22 @@ export async function vehicleRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Status do veículo inválido.' })
     }
 
-    const result = db
-      .prepare('UPDATE vehicles SET status = ? WHERE id = ?')
-      .run(parsed.data.status, id)
+    const updated = await pool.query(
+      'UPDATE vehicles SET status = $1 WHERE id = $2 RETURNING *',
+      [parsed.data.status, id],
+    )
 
-    if (result.changes === 0) {
+    if (updated.rowCount === 0) {
       return reply.code(404).send({ error: 'Veículo não encontrado.' })
     }
 
-    const updated = db
-      .prepare('SELECT * FROM vehicles WHERE id = ?')
-      .get(id) as Record<string, unknown>
-
-    return reply.send({ item: mapVehicleRow(updated) })
+    return reply.send({ item: mapVehicleRow(updated.rows[0] as Record<string, unknown>) })
   })
 
   app.delete('/api/vehicles/:id', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string }
-    const result = db.prepare('DELETE FROM vehicles WHERE id = ?').run(id)
-    if (result.changes === 0) {
+    const deleted = await pool.query('DELETE FROM vehicles WHERE id = $1', [id])
+    if (deleted.rowCount === 0) {
       return reply.code(404).send({ error: 'Veículo não encontrado.' })
     }
     return reply.code(204).send()
