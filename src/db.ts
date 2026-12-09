@@ -1,5 +1,6 @@
 import { Pool } from 'pg'
 import { config } from './config.js'
+import { runMigrations } from './migrate.js'
 
 export interface DriverRow {
   id: string
@@ -65,80 +66,7 @@ export function deriveShortVehicleName(modelName: string): string {
 }
 
 export async function initDatabase(): Promise<void> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS drivers (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      cpf TEXT UNIQUE,
-      whatsapp TEXT NOT NULL,
-      cnh TEXT NOT NULL,
-      vehicle_label TEXT NOT NULL DEFAULT 'Sem veículo vinculado',
-      status TEXT NOT NULL DEFAULT 'Ativo',
-      show_in_list BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS vehicles (
-      id TEXT PRIMARY KEY,
-      short_name TEXT NOT NULL,
-      name TEXT NOT NULL,
-      plate TEXT NOT NULL UNIQUE,
-      max_passengers INTEGER NOT NULL,
-      color_year TEXT NOT NULL DEFAULT 'Padrão',
-      status TEXT NOT NULL DEFAULT 'Disponível',
-      icon_type TEXT NOT NULL DEFAULT 'car',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY,
-      code TEXT NOT NULL UNIQUE,
-      service_type TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'Confirmada',
-      client_name TEXT NOT NULL,
-      date TEXT NOT NULL,
-      time TEXT NOT NULL,
-      origin TEXT NOT NULL,
-      destination TEXT NOT NULL,
-      flight_code TEXT NOT NULL DEFAULT '',
-      passengers INTEGER NOT NULL,
-      vehicle_name TEXT NOT NULL,
-      vehicle_short_name TEXT NOT NULL,
-      driver_name TEXT NOT NULL,
-      amount NUMERIC(12, 2) NOT NULL,
-      amount_formatted TEXT NOT NULL,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS counters (
-      key TEXT PRIMARY KEY,
-      value INTEGER NOT NULL
-    );
-  `)
-
-  await pool.query(
-    `ALTER TABLE drivers ADD COLUMN IF NOT EXISTS show_in_list BOOLEAN NOT NULL DEFAULT TRUE`,
-  )
-
-  await pool.query(
-    `INSERT INTO counters (key, value) VALUES ('order_seq', 1) ON CONFLICT (key) DO NOTHING`,
-  )
-
-  if (config.initialDriverCpf.length === 11) {
-    await pool.query(
-      `INSERT INTO drivers (id, name, cpf, whatsapp, cnh, vehicle_label, status, show_in_list)
-       VALUES ($1, $2, $3, $4, $5, 'Sem veículo vinculado', 'Ativo', FALSE)
-       ON CONFLICT (cpf) DO UPDATE SET show_in_list = FALSE WHERE drivers.id = 'driver-primary-cpf'`,
-      [
-        'driver-primary-cpf',
-        config.initialDriverName,
-        config.initialDriverCpf,
-        config.initialDriverWhatsapp,
-        config.initialDriverCnh,
-      ],
-    )
-  }
+  await runMigrations()
 
   if (!config.seedDemoData) return
 

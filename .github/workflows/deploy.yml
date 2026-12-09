@@ -1,0 +1,85 @@
+name: CI/CD Deploy Rbstur API
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-rbstur-api
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Typecheck and Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build TypeScript
+        run: npm run build
+
+  deploy:
+    name: Deploy and Migrate on VPS
+    runs-on: ubuntu-latest
+    needs: ci
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync files to VPS
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
+            --exclude ".git" \
+            --exclude ".github" \
+            --exclude "node_modules" \
+            --exclude "dist" \
+            --exclude ".env" \
+            --exclude "data" \
+            ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/apps/rbstur_api/"
+
+      - name: Build, Migrate, and Restart API
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" '
+            set -e
+            cd /opt/apps/rbstur_api
+            docker compose up -d postgres
+            docker compose build rbstur-api
+            docker compose run --rm rbstur-api npm run migrate
+            docker compose up -d --no-deps rbstur-api
+            docker image prune -f
+          '
+
+      - name: Verify Production Health
+        run: |
+          for i in 1 2 3 4 5; do
+            if curl -fsS https://api-rbstur.ebagabe.dev/api/health; then
+              echo ""
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Healthcheck failed"
+          exit 1

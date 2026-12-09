@@ -12,5 +12,6 @@ ENV NODE_ENV=production
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
+COPY migrations ./migrations
 EXPOSE 3333
 CMD ["node", "dist/server.js"]
